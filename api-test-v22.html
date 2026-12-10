@@ -1,0 +1,170 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://etrqifcwwaljllbimysb.supabase.co; form-action 'none'; base-uri 'none'"><title>DETAILING MANAGER API検証</title><style>*{box-sizing:border-box}body{background:#12151a;color:#eef2f8;font:16px system-ui;margin:0;padding:20px}main{max-width:620px;margin:auto}h1{font-size:24px}h2{font-size:18px}section{background:#1b2028;border:1px solid #343d49;border-radius:14px;padding:16px;margin:16px 0}label{display:block;margin:12px 0 5px}input,button{font:inherit;width:100%;padding:12px;border-radius:9px;border:1px solid #465163}input{background:#252c36;color:white}button{background:#b8d7ff;color:#111b29;font-weight:bold;margin-top:14px}button:disabled{opacity:.5}small,p{color:#b6c0ce;line-height:1.6}li{margin:12px 0;overflow-wrap:anywhere}.pass{color:#8ee0b2}.fail{color:#ff9c9c}.warn{color:#f4cf83}input[type=checkbox]{width:auto}</style><main><h1>DETAILING MANAGER</h1><p>API権限検証 / v2.2 β / 架空データ専用</p><section><h2>テスト用アカウント</h2><p>ERG本店のパスワードは入力しないでください。認証は設定済みSupabaseに直接送信します。端末の保存領域には書き込みません。</p><form id="form" autocomplete="off"><label for="oe">TEST DETAILING 管理者メール</label><input id="oe" type="email" required autocapitalize="none" autocomplete="off"><label for="op">管理者パスワード</label><input id="op" type="password" required autocomplete="off"><label for="se">TEST DETAILING スタッフメール</label><input id="se" type="email" required autocapitalize="none" autocomplete="off"><label for="sp">スタッフパスワード</label><input id="sp" type="password" required autocomplete="off"><label><input id="consent" type="checkbox" required> TEST店舗の架空データを使い、正常保存・復元記録・売上目標の一時変更試験で更新日時・バックアップ・操作履歴が増える（履歴上限により古い履歴が消える場合があります）こと、およびTEST閲覧スタッフの一時解除・再招待・取消・操作履歴追加に同意します。他の端末での編集を停止し、事前にバックアップを保存してください。</label><button id="run">API検証を開始</button></form></section><section><h2>検証結果</h2><p id="state">未実施</p><ol id="results"></ol></section><p>通信エラーや認証失敗は合格にしません。結果にはデータ本文・パスワード・トークンを表示しません。正常保存と復元種別の記録は同一内容で試験します。実際の過去データ復元は別試験です。売上目標は2か月分を一時変更し、正常終了時に元の内容へ戻します。途中で通信が切れた場合は自動復元できないことがあります。スタッフの一時解除・再登録を行います。途中中断時は管理画面で所属と招待を確認してください。期限切れ・管理者本人の解除防止などは別途ロールバック付きSQL検証が必要です。検証後は結果を確認してページを閉じてください。</p></main><script>
+'use strict';
+const BASE='https://etrqifcwwaljllbimysb.supabase.co', KEY='sb_publishable_aenDV_sIgoRK3MKSGsyw7w_0JeqRZ3u';
+const TEST='8582eb27-d75f-4fdb-8d20-1f1a930ab6dd';
+const ERG='5aa5c0c4-dbb5-42b2-bf80-74d04dcc7be5', OWNER='a21520e4-4f8a-4c05-9950-89c9343e0be6', STAFF='9a1805ff-c3e5-490b-85cd-7ea2712d734d';
+const $=id=>document.getElementById(id);let passes=0,failures=0;
+async function req(path,token,method='GET',body){const headers={apikey:KEY,Accept:'application/json'};if(token)headers.Authorization='Bearer '+token;if(body!==undefined)headers['Content-Type']='application/json';if(method==='PATCH')headers.Prefer='return=representation';const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),15000);try{const r=await fetch(BASE+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',credentials:'omit',redirect:'error',signal:ctl.signal});let j=null;try{j=await r.json()}catch{}return {ok:r.ok,status:r.status,j};}finally{clearTimeout(timer)}}
+function add(name,ok,r){const li=document.createElement('li');li.className=ok?'pass':'fail';li.textContent=(ok?'合格：':'要確認：')+name+(r?' [HTTP '+r.status+(/^(42501|40001|P0001)$/.test(r.j?.code||'')?' / '+r.j.code:'')+']':'');$('results').append(li);ok?passes++:failures++;return ok;}
+const empty=r=>r.ok&&Array.isArray(r.j)&&r.j.length===0;
+const denied=r=>[401,403].includes(r.status)&&r.j?.code==='42501';
+const blocked=r=>empty(r)||denied(r);
+const table=(t,q='')=>'/rest/v1/'+t+'?'+q;
+const rpc=(token,id)=>req('/rest/v1/rpc/dm_staff_jobs',token,'POST',{p_store_id:id});
+async function login(e,p,uid){const r=await req('/auth/v1/token?grant_type=password',null,'POST',{email:e,password:p});if(!r.ok||r.j?.user?.id!==uid||typeof r.j?.access_token!=='string')throw Error('認証失敗、または指定したテストアカウントと異なります (HTTP '+r.status+')');return r.j.access_token;}
+$('form').addEventListener('submit',async ev=>{ev.preventDefault();$('run').disabled=true;$('results').replaceChildren();passes=failures=0;$('state').textContent='検証中…';let owner=null,staff=null;try{
+const oe=$('oe').value, se=$('se').value;owner=await login(oe,$('op').value,OWNER);$('op').value='';staff=await login(se,$('sp').value,STAFF);$('sp').value='';
+const stores=await req(table('dm_stores','select=id,name'),owner);const rows=stores.j;const sid=Array.isArray(rows)&&rows.length===1&&rows[0].name==='TEST DETAILING'?rows[0].id:null;if(!add('管理者の所属店舗がテスト店舗のみ',stores.ok&&typeof sid==='string'&&/^[0-9a-f-]{36}$/i.test(sid)&&sid===TEST,stores))throw Error('店舗確認に失敗したため更新試験を中止');
+const own=table('dm_store_data','select=store_id,updated_at,data&store_id=eq.'+sid), foreign=table('dm_store_data','select=store_id&store_id=eq.'+ERG);
+const before=await req(own,owner);if(!add('管理者が自店舗の保存データを取得',before.ok&&Array.isArray(before.j)&&before.j.length===1&&typeof before.j[0].updated_at==='string',before))throw Error('テスト用データが確認できないため更新試験を中止');
+let r=await req(table('dm_store_data','select=store_id'),null);add('未ログイン：業務データ取得拒否',blocked(r),r);
+r=await rpc(null,sid);add('未ログイン：予約取得関数の拒否',denied(r),r);
+r=await req(foreign,owner);add('別店舗管理者：ERGデータ取得拒否',blocked(r),r);
+r=await req(table('dm_store_history','select=store_id&store_id=eq.'+ERG),owner);add('別店舗管理者：ERG履歴取得拒否',blocked(r),r);
+r=await req(table('dm_members','select=store_id,role&user_id=eq.'+STAFF),staff);if(!add('スタッフ所属・権限確認',r.ok&&Array.isArray(r.j)&&r.j.length===1&&r.j[0].store_id===sid&&r.j[0].role==='staff',r))throw Error('スタッフ権限が確認できないため更新試験を中止');
+r=await req(table('dm_store_data','select=data'),staff);add('スタッフ：全業務データ直接取得拒否',blocked(r),r);
+r=await req(table('dm_store_history','select=store_id'),staff);add('スタッフ：バックアップ取得拒否',blocked(r),r);
+r=await rpc(staff,ERG);add('スタッフ：ERG予約取得拒否',denied(r),r);
+r=await rpc(staff,sid);const fields=['car','customer','date','menu','status','time'];add('スタッフ：自店舗の予約のみ6項目取得',r.ok&&Array.isArray(r.j)&&r.j.length>0&&r.j.every(x=>x&&Object.keys(x).sort().join(',')===fields.join(',')&&fields.every(k=>typeof x[k]==='string')),r);
+const snapshot=before.j[0], original=snapshot.data;
+const save=(token,id,expected,data,action='save')=>req('/rest/v1/rpc/dm_save_store',token,'POST',{p_store_id:id,p_expected:expected,p_data:data,p_action:action});
+const canonical=x=>Array.isArray(x)?x.map(canonical):x!==null&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
+const same=(a,b)=>JSON.stringify(canonical(a))===JSON.stringify(canonical(b));
+const conflict=r=>!r.ok&&r.j?.code==='40001'&&r.j?.message==='DM_CONFLICT';
+const overlap=r=>!r.ok&&r.j?.code==='P0001'&&r.j?.message==='DM_OVERBOOKED';
+const requirePass=(name,ok,r)=>{if(!add(name,ok,r))throw Error('安全確認に失敗したため後続の更新試験を中止');};
+const audit=table('dm_audit_log','select=id,store_id,actor_id,action,created_at&store_id=eq.'+sid+'&order=id.desc&limit=20');
+const a0=await req(audit,owner);requirePass('管理者：自店舗の操作履歴取得',a0.ok&&Array.isArray(a0.j)&&a0.j.length>0,a0);
+r=await req(table('dm_audit_log','select=id&store_id=eq.'+ERG),owner);add('別店舗管理者：ERG操作履歴取得拒否',blocked(r),r);
+r=await req(audit,staff);add('スタッフ：操作履歴取得拒否',blocked(r),r);
+r=await req(audit,null);add('未ログイン：操作履歴取得拒否',blocked(r),r);
+// Probe grants with impossible identity, no existing record can be changed.
+for(const [name,token] of [['管理者',owner],['スタッフ',staff]]){
+ r=await req(table('dm_audit_log','id=eq.-1'),token,'PATCH',{action:'save'});add(name+'：操作履歴の直接更新権限なし',denied(r),r);
+ r=await req(table('dm_store_data','store_id=eq.00000000-0000-0000-0000-000000000000'),token,'PATCH',{updated_at:snapshot.updated_at});add(name+'：直接更新権限なし',denied(r),r);
+}
+r=await save(null,sid,null,null);add('未ログイン：保存関数拒否',denied(r),r);
+r=await save(owner,ERG,null,null);add('別店舗管理者：ERG保存関数拒否',denied(r),r);
+r=await save(staff,ERG,null,null);add('スタッフ：ERG保存関数拒否',denied(r),r);
+if(failures)throw Error('権限試験に要確認項目があるため更新試験を中止');
+if(!original||original.version!==3||!Array.isArray(original.jobs)||Number(original.cfg?.capacity)!==1||original.jobs.length<1)throw Error('テスト予約または同時施工台数1の条件が不足');
+
+const goalPath=(t,id)=>table(t,new URLSearchParams({select:'sales_targets:data->cfg->salesTargets',store_id:'eq.'+id}).toString());
+const ownGoals=goalPath('dm_store_data',sid),otherGoals=goalPath('dm_store_data',ERG),historyGoals=goalPath('dm_store_history',sid);
+const goals=original.cfg.salesTargets;
+if(!goals||typeof goals!=='object'||Array.isArray(goals)||!Object.entries(goals).every(([k,v])=>/^\d{4}-(0[1-9]|1[0-2])$/.test(k)&&Number.isSafeInteger(v)&&v>=0&&v<=1000000000))throw Error('売上目標の形式が不正、または未設定');
+r=await req(ownGoals,owner);requirePass('管理者：自店舗の売上目標を取得',r.ok&&r.j?.length===1&&same(r.j[0].sales_targets,goals),r);
+for(const [name,token,path] of [['未ログイン：売上目標取得拒否',null,ownGoals],['スタッフ：自店舗売上目標取得拒否',staff,ownGoals],['別店舗管理者：ERG売上目標取得拒否',owner,otherGoals],['スタッフ：ERG売上目標取得拒否',staff,otherGoals],['スタッフ：バックアップ内の売上目標取得拒否',staff,historyGoals]]){r=await req(path,token);requirePass(name,blocked(r),r);}
+const months=['2026-12','2027-01'];
+requirePass('検証前：12月・1月に異なる売上目標が設定済み',months.every(m=>Number.isSafeInteger(goals[m])&&goals[m]>0)&&goals[months[0]]!==goals[months[1]]);
+const nextGoal=v=>v===1000000000?v-1:v+1;
+const firstChange=structuredClone(original);firstChange.cfg.salesTargets[months[0]]=nextGoal(goals[months[0]]);
+const secondChange=structuredClone(firstChange);secondChange.cfg.salesTargets[months[1]]=nextGoal(goals[months[1]]);
+r=await save(staff,sid,snapshot.updated_at,original);requirePass('スタッフ：自店舗保存関数拒否',denied(r),r);
+r=await save(staff,sid,snapshot.updated_at,firstChange);requirePass('スタッフ：売上目標の変更拒否',denied(r),r);
+r=await save(owner,sid,'2000-01-01T00:00:00Z',original);requirePass('管理者：古い保存日時による上書き拒否',conflict(r),r);
+const job=original.jobs.find(j=>j.date==='2026-12-11'&&j.time==='11:00'&&['予約済み','施工中','施工完了'].includes(j.status));if(!job)throw Error('12月11日11時のテスト予約が見つかりません');
+const duplicate=JSON.parse(JSON.stringify(original));duplicate.jobs.push({...job,id:crypto.randomUUID()});
+r=await save(owner,sid,snapshot.updated_at,duplicate);requirePass('管理者：重複予約の保存拒否',overlap(r),r);
+let after=await req(own,owner);requirePass('拒否試験後：保存日時・データに変更なし',after.ok&&after.j?.length===1&&after.j[0].updated_at===snapshot.updated_at&&same(after.j[0].data,original),after);
+let audits=await req(audit,owner);requirePass('拒否試験後：操作履歴に変更なし',audits.ok&&same(audits.j,a0.j),audits);
+if(failures)throw Error('権限試験に要確認項目があるため正常保存試験を中止');
+let expected=snapshot.updated_at;
+for(const action of ['save','restore']){
+ r=await save(owner,sid,expected,original,action);requirePass('管理者：同一内容で'+action+'成功',r.ok&&typeof r.j==='string'&&Number.isFinite(Date.parse(r.j)),r);
+ after=await req(own,owner);requirePass(action+'後：内容維持・保存日時更新',after.ok&&after.j?.length===1&&Date.parse(after.j[0].updated_at)===Date.parse(r.j)&&after.j[0].updated_at!==expected&&same(after.j[0].data,original),after);
+ expected=after.j[0].updated_at;
+ audits=await req(audit,owner);const latest=audits.j?.[0];requirePass(action+'操作履歴：店舗・操作者・種類一致',audits.ok&&latest?.store_id===sid&&latest?.actor_id===OWNER&&latest?.action===action&&latest?.id!==a0.j[0].id,audits);
+}
+
+// Only the explicitly identified test store is modified. CAS prevents overwriting concurrent edits.
+let dirty=false, lastVerified=null, restoreVerified=false;
+try{
+ for(const [i,candidate] of [firstChange,secondChange].entries()){
+  dirty=true;
+  r=await save(owner,sid,expected,candidate);requirePass('管理者：'+months[i]+'の目標変更保存',r.ok&&typeof r.j==='string'&&Number.isFinite(Date.parse(r.j)),r);
+  lastVerified={timestamp:r.j,data:candidate};
+  after=await req(own,owner);requirePass('目標変更後：他月・全業務データ維持 ('+months[i]+')',after.ok&&after.j?.length===1&&Date.parse(after.j[0].updated_at)===Date.parse(r.j)&&same(after.j[0].data,candidate),after);
+  expected=after.j[0].updated_at;
+ }
+ r=await save(owner,sid,expected,original,'restore');requirePass('管理者：元の売上目標へ復元',r.ok&&typeof r.j==='string'&&Number.isFinite(Date.parse(r.j)),r);
+ after=await req(own,owner);requirePass('復元後：元の全業務データ・両月目標と一致',after.ok&&after.j?.length===1&&Date.parse(after.j[0].updated_at)===Date.parse(r.j)&&same(after.j[0].data,original),after);
+ restoreVerified=true;
+ audits=await req(audit,owner);requirePass('目標復元の操作履歴：店舗・操作者・種類一致',audits.ok&&audits.j?.[0]?.store_id===sid&&audits.j[0].actor_id===OWNER&&audits.j[0].action==='restore',audits);
+}catch(e){
+ // Recover only a known successful write, with exact content and timestamp; never overwrite other changes.
+ if(dirty&&!restoreVerified){try{
+  const current=await req(own,owner);const row=current.j?.[0];
+  if(current.ok&&current.j?.length===1&&same(row.data,original)){restoreVerified=true;}
+  else if(current.ok&&current.j?.length===1&&lastVerified&&Date.parse(row.updated_at)===Date.parse(lastVerified.timestamp)&&same(row.data,lastVerified.data)){
+   const rr=await save(owner,sid,row.updated_at,original,'restore');const verify=await req(own,owner);restoreVerified=rr.ok&&typeof rr.j==='string'&&verify.ok&&verify.j?.length===1&&Date.parse(verify.j[0].updated_at)===Date.parse(rr.j)&&same(verify.j[0].data,original);
+  }
+ }catch{}}
+ if(dirty&&!restoreVerified)throw Error('目標変更試験が中断され、元の内容を確認できません。再実行せずTEST店舗の目標とバックアップを確認してください');
+ throw e;
+}
+// v2.2: only TEST is ever used with valid mutation arguments.
+const staffRPC=(name,token,args)=>req('/rest/v1/rpc/dm_staff_'+name,token,'POST',args);
+const list=(token,store=sid)=>staffRPC('manage_list',token,{p_store:store});
+const invite=(token,store,email)=>staffRPC('invite',token,{p_store:store,p_email:email});
+const accept=(token,code)=>staffRPC('accept',token,{p_token:code});
+const cancel=(token,store,id)=>staffRPC('cancel',token,{p_store:store,p_invite:id});
+const remove=(token,store,id)=>staffRPC('remove',token,{p_store:store,p_user:id});
+const addr=se.trim().toLowerCase();
+const initial=await list(owner);
+requirePass('v2.2 管理者：自店舗のスタッフ一覧取得',initial.ok&&Array.isArray(initial.j?.members)&&Array.isArray(initial.j?.invites)&&Array.isArray(initial.j?.audit)&&initial.j.members.length===2&&initial.j.members.some(x=>x.id===OWNER&&x.role==='owner')&&initial.j.members.some(x=>x.id===STAFF&&x.role==='staff'&&x.email.toLowerCase()===addr),initial);
+requirePass('v2.2 開始条件：有効な招待なし',initial.j.invites.length===0);
+const fake='00000000-0000-0000-0000-000000000000';
+const fakeToken='0'.repeat(64);
+for(const [label,t] of [['未ログイン',null],['閲覧スタッフ',staff]]){
+ for(const [name,call] of [['スタッフ一覧',()=>list(t)],['招待発行（無効な入力）',()=>invite(t,sid,null)],['招待取消（存在しないID）',()=>cancel(t,sid,fake)],['スタッフ解除（存在しないID）',()=>remove(t,sid,fake)]]){
+  r=await call();requirePass('v2.2 '+label+'：'+name+'拒否',denied(r),r);
+ }
+}
+r=await accept(null,fakeToken);requirePass('v2.2 未ログイン：招待承認拒否',denied(r),r);
+for(const [name,call] of [['スタッフ一覧',()=>list(owner,ERG)],['招待発行（無効な入力）',()=>invite(owner,ERG,null)],['招待取消（存在しないID）',()=>cancel(owner,ERG,fake)],['スタッフ解除（存在しないID）',()=>remove(owner,ERG,fake)]]){
+ r=await call();requirePass('v2.2 別店舗管理者：ERG '+name+'拒否',denied(r),r);
+}
+r=await accept(staff,fakeToken);requirePass('v2.2 存在しない招待の拒否',denied(r),r);
+let current=await list(owner);requirePass('v2.2 拒否試験後：自店舗の所属・招待・履歴に変更なし',current.ok&&same(current.j,initial.j),current);
+const issued=async()=>{
+ const t0=Date.now();const rr=await invite(owner,sid,addr);requirePass('v2.2 管理者：TEST招待発行',rr.ok&&typeof rr.j==='string'&&/^[a-f0-9]{64}$/.test(rr.j),rr);
+ const lr=await list(owner);const item=lr.j?.invites?.find(x=>x.email===addr);
+ requirePass('v2.2 招待一覧：24時間期限・ハッシュ非公開',lr.ok&&lr.j.invites.length===1&&item&&Object.keys(item).sort().join(',')==='email,expires_at,id'&&Math.abs(Date.parse(item.expires_at)-t0-86400000)<120000,lr);
+ requirePass('v2.2 招待発行の履歴',lr.j?.audit?.[0]?.action==='invite'&&lr.j.audit[0].actor_id===OWNER&&lr.j.audit[0].target===addr,lr);
+ return {code:rr.j,id:item.id};
+};
+try{
+ let x=await issued();
+ r=await accept(owner,x.code);requirePass('v2.2 招待先と異なる確認済みアカウントの承認拒否',denied(r),r);
+ r=await cancel(owner,sid,x.id);requirePass('v2.2 管理者：TEST招待取消成功',r.ok,r);
+ r=await accept(staff,x.code);requirePass('v2.2 取消済みコードの承認拒否',denied(r),r);
+ current=await list(owner);requirePass('v2.2 取消後：有効招待なし・取消履歴一致',current.ok&&current.j.invites.length===0&&current.j.audit[0]?.action==='cancel'&&current.j.audit[0]?.actor_id===OWNER&&current.j.audit[0]?.target===x.id,current);
+ r=await remove(owner,sid,STAFF);requirePass('v2.2 管理者：TEST閲覧スタッフ解除',r.ok,r);
+ r=await rpc(staff,sid);requirePass('v2.2 解除済みスタッフ：既存セッションで予約取得拒否',denied(r),r);
+ r=await req(table('dm_members','select=store_id,role&user_id=eq.'+STAFF),staff);requirePass('v2.2 解除済みスタッフ：所属消去',empty(r),r);
+ current=await list(owner);requirePass('v2.2 解除後：管理者維持・解除履歴一致',current.ok&&current.j.members.length===1&&current.j.members[0].id===OWNER&&current.j.audit[0]?.action==='remove'&&current.j.audit[0]?.target===STAFF&&current.j.audit[0]?.actor_id===OWNER,current);
+ x=await issued();
+ r=await accept(staff,x.code);requirePass('v2.2 本人による招待承認成功',r.ok&&r.j===sid,r);
+ r=await accept(staff,x.code);requirePass('v2.2 使用済み招待の再利用拒否',denied(r),r);
+ r=await rpc(staff,sid);requirePass('v2.2 再登録後：予約4件・6項目取得',r.ok&&Array.isArray(r.j)&&r.j.length===4&&r.j.every(x=>Object.keys(x).sort().join(',')===fields.join(',')),r);
+ current=await list(owner);requirePass('v2.2 最終：元の所属・権限・有効招待なし・承認履歴一致',current.ok&&same(current.j.members,initial.j.members)&&current.j.invites.length===0&&current.j.audit[0]?.action==='accept'&&current.j.audit[0]?.actor_id===STAFF&&current.j.audit[0]?.target===STAFF,current);
+}catch(e){
+ // Recovery only for the known TEST account, never ERG. Do not claim recovery without re-read.
+ let restored=false;try{
+  let lr=await list(owner);
+  if(lr.ok&&Array.isArray(lr.j?.members)&&Array.isArray(lr.j?.invites)&&lr.j.members.some(m=>m.id===OWNER&&m.role==='owner')&&lr.j.invites.every(i=>i.email===addr)){
+   for(const i of lr.j.invites)await cancel(owner,sid,i.id);
+   if(!lr.j.members.some(m=>m.id===STAFF&&m.role==='staff')){
+    const rr=await invite(owner,sid,addr);if(rr.ok&&typeof rr.j==='string')await accept(staff,rr.j);
+   }
+   lr=await list(owner);restored=lr.ok&&same(lr.j.members,initial.j.members)&&lr.j.invites.length===0;
+  }
+ }catch{}
+ if(!restored)throw Error('スタッフ試験中断：TEST所属・有効招待を手動確認し、必要なら再招待してください。再実行しないでください');
+ throw Error('スタッフ試験中断：元の所属と有効招待なしを確認済み。要確認項目を調査してください');
+}
+
+$('state').textContent='完了：合格 '+passes+' 件 / 要確認 '+failures+' 件';
+}catch(e){$('state').textContent='中断：'+(e instanceof TypeError||e.name==='AbortError'?'通信エラー。ネット接続を確認してください。':e.message)+'（未実施項目あり）';}finally{$('op').value='';$('sp').value='';for(const t of [owner,staff])if(t){try{await req('/auth/v1/logout?scope=local',t,'POST')}catch{}}owner=staff=null;$('run').disabled=false;}});
+</script></html>
