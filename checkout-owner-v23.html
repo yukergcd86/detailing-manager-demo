@@ -82,7 +82,7 @@ function verifiedUrl(value){
  if(typeof value!=="string")return "";
  try{
   const u=new URL(value);
-  return u.origin==="https://checkout.stripe.com"&&!u.username&&!u.password&&/^\/(?:c\/)?pay\/cs_test_[A-Za-z0-9_]+\/?$/.test(u.pathname)?u.href:"";
+  return u.origin==="https://checkout.stripe.com"&&!u.username&&!u.password&&/^\/(?:[cg]\/)?pay\/cs_test_[A-Za-z0-9_]+\/?$/.test(u.pathname)?u.href:"";
  }catch{return ""}
 }
 $("login").addEventListener("submit",async e=>{
