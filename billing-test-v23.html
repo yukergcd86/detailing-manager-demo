@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DETAILING MANAGER | 課金APIテスト v2.3</title>
+<style>
+:root{color-scheme:light dark;font:16px system-ui,-apple-system,sans-serif;background:#111827;color:#e5e7eb}
+*{box-sizing:border-box}body{margin:0;padding:20px 14px 40px}main{max-width:680px;margin:auto}
+h1{font-size:24px;margin:0 0 8px}h2{font-size:18px;margin:0 0 14px}p{line-height:1.65;margin:8px 0}
+section{background:#1f2937;border:1px solid #374151;border-radius:14px;padding:16px;margin:15px 0}
+label{display:block;margin:12px 0 5px;font-size:14px}input,select,button{font:inherit;width:100%;border:1px solid #4b5563;border-radius:9px;padding:12px;background:#111827;color:#f9fafb}
+button{background:#0f766e;border:0;font-weight:bold;margin-top:10px;cursor:pointer;min-height:48px}button.secondary{background:#374151}button:disabled{opacity:.45;cursor:default}
+small,.muted{color:#aebbc9}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#111827;padding:12px;border-radius:9px;font-size:13px;margin:8px 0} .pass{color:#86efac}.fail{color:#fca5a5}.result{border-top:1px solid #374151;margin-top:12px;padding-top:12px}.warn{color:#fde68a}
+</style>
+</head>
+<body><main>
+<h1>DETAILING MANAGER</h1>
+<p class="muted">v2.3 / billing-status 専用テスト</p>
+<p class="warn">TEST DETAILING のテストアカウントを使用してください。契約・課金・顧客データの変更は行いません。</p>
+<section><h2>1. ログイン</h2>
+<form id="login">
+<label for="email">テスト用メールアドレス</label><input id="email" type="email" required autocomplete="username" autocapitalize="none">
+<label for="password">パスワード</label><input id="password" type="password" required autocomplete="current-password">
+<button id="loginBtn" type="submit">ログインして店舗を取得</button></form>
+<button id="logout" class="secondary" disabled>ログアウト（テスト画面）</button>
+<p id="authState" role="status" class="muted">未ログイン</p>
+<p class="muted"><small>認証情報はこのページのメモリ内だけで使用します。ログアウト・ページ再読み込みで破棄します。</small></p>
+</section>
+<section><h2>2. 対象店舗を選択</h2>
+<label for="stores">所属店舗（取得できた場合）</label><select id="stores" disabled><option value="">ログインしてください</option></select>
+<label for="store">店舗ID（UUID）</label><input id="store" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" autocomplete="off" autocapitalize="none" spellcheck="false">
+<label for="role">このアカウントの対象店舗での権限</label><select id="role"><option value="owner">owner（管理者）</option><option value="staff">staff（スタッフ）</option><option value="none">所属なし（他店舗）</option></select>
+<p id="storeHint" class="muted"><small>所属店舗が表示されない場合は、既知のテスト店舗IDを手入力してください。</small></p>
+</section>
+<section><h2>3. APIテスト</h2>
+<button id="run" disabled>認証・権限テストを実行</button>
+<p class="muted"><small>未認証、不正トークン、入力検証、HTTPメソッド、未所属ID、選択店舗へのアクセスを順番に確認します。</small></p>
+<p id="progress" role="status"></p><div id="results" aria-live="polite"></div>
+</section>
+</main>
+<script>
+"use strict";
+const base="https://etrqifcwwaljllbimysb.supabase.co";
+const key="sb_publishable_aenDV_sIgoRK3MKSGsyw7w_0JeqRZ3u";
+const $=id=>document.getElementById(id);
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+let token="", busy=false, members=[];
+function lock(flag){busy=flag;$("loginBtn").disabled=flag||!!token;$("logout").disabled=flag||!token;$("run").disabled=flag||!token;$("stores").disabled=flag||!token||!members.length;$("store").disabled=flag;$("role").disabled=flag;}
+async function request(path,{method="GET",auth="",data}={}){
+ const headers={apikey:key,Accept:"application/json"};
+ if(auth)headers.Authorization="Bearer "+auth;
+ if(data!==undefined)headers["Content-Type"]="application/json";
+ const response=await fetch(base+path,{method,headers,body:data===undefined?undefined:JSON.stringify(data),cache:"no-store",credentials:"omit",redirect:"error",referrerPolicy:"no-referrer"});
+ let body;
+ try{body=await response.json()}catch{body=null}
+ return {status:response.status,body};
+}
+function clearSession(){
+ token="";members=[];$("password").value="";$("store").value="";$("role").value="owner";$("stores").replaceChildren(new Option("ログインしてください",""));$("authState").textContent="未ログイン";$("progress").textContent="";$("results").replaceChildren();lock(false);
+}
+$("login").addEventListener("submit",async e=>{
+ e.preventDefault();if(busy||token)return;
+ lock(true);$("authState").textContent="認証中…";
+ try{
+ const a=await request("/auth/v1/token?grant_type=password",{method:"POST",data:{email:$("email").value.trim(),password:$("password").value}});
+ $("password").value="";
+ if(a.status!==200||typeof a.body?.access_token!=="string"){$("authState").textContent="ログイン失敗（HTTP "+a.status+"）。テストアカウントを確認してください。";return}
+ token=a.body.access_token;$("authState").textContent="ログイン成功";
+ try{
+ const m=await request("/rest/v1/dm_members?select=store_id,role&user_id=eq."+encodeURIComponent(a.body.user.id),{auth:token});
+ members=m.status===200&&Array.isArray(m.body)?m.body.filter(x=>uuid.test(x.store_id)&&["owner","staff"].includes(x.role)):[];
+ $("stores").replaceChildren(new Option("店舗を選択",""));
+ for(const x of members)$("stores").append(new Option(x.role+" / "+x.store_id,x.store_id));
+ if(members.length){$("stores").value=members[0].store_id;chooseStore()}
+ else $("storeHint").textContent="所属情報を取得できませんでした。テスト店舗IDと権限を手入力してください。";
+ }catch{$("storeHint").textContent="所属店舗の取得に失敗しました。テスト店舗IDを手入力してください。";}
+ }catch{$("password").value="";$("authState").textContent="通信エラー。接続を確認してください。"}
+ finally{lock(false)}
+});
+function chooseStore(){const x=members.find(m=>m.store_id===$("stores").value);if(x){$("store").value=x.store_id;$("role").value=x.role}}
+$("stores").addEventListener("change",chooseStore);
+$("store").addEventListener("input",()=>{const x=members.find(m=>m.store_id===$("store").value.trim());$("stores").value=x?.store_id||"";$("role").value=x?.role||"none"});
+$("logout").addEventListener("click",clearSession);
+function render(name,expected,actual,pass,detail){
+ const d=document.createElement("div");d.className="result";const title=document.createElement("strong");title.className=pass?"pass":"fail";title.textContent=(pass?"PASS":"FAIL")+" — "+name;
+ const p=document.createElement("p");p.textContent="期待: "+expected+" / 結果: "+actual;d.append(title,p);
+ if(detail){const pre=document.createElement("pre");pre.textContent=detail;d.append(pre)}$("results").append(d);
+}
+function safeBilling(b,id){const allowed=["status","payment_status","current_period_start","current_period_end","trial_end","cancel_at_period_end","canceled_at","updated_at"];return b?.ok===true&&b.store_id===id&&b.billing&&typeof b.billing==="object"&&!Array.isArray(b.billing)&&allowed.every(k=>Object.hasOwn(b.billing,k))&&Object.keys(b.billing).every(k=>allowed.includes(k))&&Object.keys(b).every(k=>["ok","store_id","billing"].includes(k))&&typeof b.billing.status==="string"&&typeof b.billing.payment_status==="string";}
+$("run").addEventListener("click",async()=>{
+ if(!token||busy)return;const id=$("store").value.trim(),role=$("role").value;if(!uuid.test(id)){$("progress").textContent="正しい店舗UUIDを入力してください。";return}
+ lock(true);$("results").replaceChildren();$("progress").textContent="テスト実行中…";
+ const nonmember=crypto.randomUUID();const path="/functions/v1/billing-status";
+ const cases=[
+ ["未認証",401,{method:"POST",data:{store_id:id}}],
+ ["不正な認証トークン",401,{method:"POST",auth:"invalid-test-token",data:{store_id:id}}],
+ ["店舗IDの入力不備",400,{method:"POST",auth:token,data:{}}],
+ ["不許可のHTTPメソッド",405,{method:"GET",auth:token}],
+ ["未所属のランダムUUID",403,{method:"POST",auth:token,data:{store_id:nonmember}}],
+ ["選択店舗（"+role+"）",role==="owner"?200:403,{method:"POST",auth:token,data:{store_id:id}}]
+ ];
+ let passed=0;
+ try{
+ for(const [name,expect,options] of cases){
+ try{
+ const r=await request(path,options);
+ const shape=expect!==200||safeBilling(r.body,id);
+ const pass=r.status===expect&&shape;
+ if(pass)passed++;
+ let detail="";
+ if(r.status===200)detail=shape?JSON.stringify(r.body,null,2):"応答形式が期待と異なるため内容は非表示。";
+ else if(r.status===401)detail="認証拒否応答";
+ else if(r.status===403)detail="アクセス拒否応答";
+ else if(r.status===400||r.status===405)detail="入力・メソッド検証応答";
+ else detail="予期しない応答。SupabaseのLogsで確認してください。";
+ render(name,expect,r.status,pass,detail);
+ }catch{render(name,expect,"通信エラー",false,"ブラウザの通信・CORS設定を確認してください。")}
+ }
+ $("progress").textContent=passed+" / "+cases.length+" 合格（このアカウント・店舗での結果）";
+ }finally{lock(false)}
+});
+clearSession();
+</script>
+</body></html>
