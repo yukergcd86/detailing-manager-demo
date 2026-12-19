@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://etrqifcwwaljllbimysb.supabase.co; base-uri 'none'; form-action 'none'">
+<title>DETAILING MANAGER | 管理者決済テスト v2.3</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui,-apple-system,sans-serif;background:#111827;color:#e5e7eb}
+*{box-sizing:border-box}body{margin:0;padding:20px 14px 40px}main{max-width:680px;margin:auto}
+h1{font-size:24px;margin:0 0 8px}h2{font-size:18px;margin:0 0 14px}p{line-height:1.65;margin:8px 0}
+section{background:#1f2937;border:1px solid #374151;border-radius:14px;padding:16px;margin:15px 0}
+label{display:block;margin:12px 0 5px;font-size:14px}input,button{font:inherit;width:100%;border:1px solid #4b5563;border-radius:9px;padding:12px;background:#111827;color:#f9fafb}
+button{background:#0f766e;border:0;font-weight:bold;margin-top:10px;min-height:48px;cursor:pointer}button.secondary{background:#374151}button:disabled{opacity:.45;cursor:default}
+.muted{color:#aebbc9}.pass{color:#86efac}.fail{color:#fca5a5}.result{border-top:1px solid #374151;padding-top:12px;margin-top:12px}.warn{color:#fde68a}
+input[type=checkbox]{width:20px;height:20px;vertical-align:middle;margin:0 8px 0 0}.check{display:flex;align-items:center;gap:4px;line-height:1.5}.check input{flex:none}
+</style>
+</head>
+<body><main>
+<h1>DETAILING MANAGER</h1>
+<p class="muted">v2.3 / 管理者決済テスト</p>
+<p class="warn">TEST DETAILING 専用・月額9,800円のテスト決済。本番のカード情報は使用しないでください。</p>
+<section>
+<h2>1. 管理者ログイン</h2>
+<form id="login">
+<label for="email">テスト用メールアドレス</label><input id="email" type="email" autocomplete="username" autocapitalize="none" required>
+<label for="password">パスワード</label><input id="password" type="password" autocomplete="current-password" required>
+<button id="loginBtn" type="submit">ログインして権限を確認</button>
+</form>
+<button id="logout" class="secondary" disabled>ログアウト（テスト画面）</button>
+<p id="authState" role="status">未ログイン</p>
+<p id="roleState" role="status">権限未確認</p>
+</section>
+<section>
+<h2>2. テスト決済セッション作成</h2>
+<label class="check"><input type="checkbox" id="confirm" disabled>TEST DETAILING のテスト決済のみ実施します</label>
+<button id="create" disabled>テスト決済セッションを作成</button>
+<p id="result" role="status" aria-live="polite">未実行</p>
+<p class="muted">作成後はここで停止し、データベースの確認を先に行ってください。エラー時も再実行しないでください。</p>
+</section>
+<section>
+<h2>3. Stripe テスト決済</h2>
+<button id="open" disabled>Stripeテスト決済画面を開く</button>
+<p class="muted">セッション作成と決済完了は別の操作です。データベース確認後に進んでください。</p>
+</section>
+</main>
+<script>
+"use strict";
+const base="https://etrqifcwwaljllbimysb.supabase.co";
+const key="sb_publishable_aenDV_sIgoRK3MKSGsyw7w_0JeqRZ3u";
+const testStore="8582eb27-d75f-4fdb-8d20-1f1a930ab6dd";
+const $=id=>document.getElementById(id);
+let token="", owner=false, busy=false, attempted=false, checkout="", generation=0;
+function update(){
+ $("loginBtn").disabled=busy||!!token;
+ $("email").disabled=busy||!!token;
+ $("password").disabled=busy||!!token;
+ $("logout").disabled=busy||!token;
+ $("confirm").disabled=busy||!owner||attempted;
+ $("create").disabled=busy||!owner||!token||attempted||!$("confirm").checked;
+ $("open").disabled=busy||!owner||!token||!checkout;
+}
+async function request(path,{method="GET",auth="",data}={}){
+ const headers={apikey:key,Accept:"application/json"};
+ if(auth)headers.Authorization="Bearer "+auth;
+ if(data!==undefined)headers["Content-Type"]="application/json";
+ const response=await fetch(base+path,{method,headers,body:data===undefined?undefined:JSON.stringify(data),credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
+ let body=null;
+ try{body=await response.json()}catch{}
+ return {status:response.status,body};
+}
+function result(message,kind=""){ $("result").textContent=message;$("result").className=kind; }
+function reset(){
+ generation++;token="";owner=false;busy=false;checkout="";
+ $("email").value="";$("password").value="";$("confirm").checked=false;
+ $("authState").textContent="未ログイン";$("roleState").textContent="権限未確認";
+ result(attempted?"セッション作成要求は実行済み。再実行せず管理者に確認してください。":"未実行",attempted?"warn":"");
+ update();
+}
+function verifiedUrl(value){
+ if(typeof value!=="string")return "";
+ try{
+  const u=new URL(value);
+  return u.origin==="https://checkout.stripe.com"&&!u.username&&!u.password&&/^\/(?:c\/)?pay\/cs_test_[A-Za-z0-9_]+\/?$/.test(u.pathname)?u.href:"";
+ }catch{return ""}
+}
+$("login").addEventListener("submit",async e=>{
+ e.preventDefault();if(busy||token)return;
+ const g=generation;busy=true;update();$("authState").textContent="認証中…";
+ try{
+  const a=await request("/auth/v1/token?grant_type=password",{method:"POST",data:{email:$("email").value.trim(),password:$("password").value}});
+  if(g!==generation)return;
+  if(a.status!==200||typeof a.body?.access_token!=="string"||!a.body.access_token||typeof a.body?.user?.id!=="string"){
+   $("authState").textContent="ログイン失敗（HTTP "+a.status+"）";return;
+  }
+  token=a.body.access_token;$("password").value="";$("authState").textContent="ログイン成功";
+  const m=await request("/rest/v1/dm_members?select=store_id,role&user_id=eq."+encodeURIComponent(a.body.user.id),{auth:token});
+  if(g!==generation)return;
+  owner=m.status===200&&Array.isArray(m.body)&&m.body.some(x=>x?.store_id===testStore&&x?.role==="owner");
+  if(!owner) token="";
+  $("roleState").textContent=owner?"TEST DETAILING / owner（管理者）":"管理者権限を確認できません。決済操作は禁止されています。";
+  if(!owner)$("authState").textContent="決済テストへのログイン不可";
+  $("roleState").className=owner?"pass":"fail";
+ }catch{
+  if(g!==generation)return;
+  token="";owner=false;$("authState").textContent="認証または通信エラー";$("roleState").textContent="権限未確認";
+ }finally{if(g===generation){$("password").value="";busy=false;update()}}
+});
+$("confirm").addEventListener("change",update);
+$("logout").addEventListener("click",reset);
+$("create").addEventListener("click",async()=>{
+ if(busy||!token||!owner||attempted||!$("confirm").checked)return;
+ const g=generation;attempted=true;busy=true;update();result("作成中…");
+ try{
+  const r=await request("/functions/v1/create-checkout-session",{method:"POST",auth:token,data:{store_id:testStore}});
+  if(g!==generation)return;
+  if(r.status!==200||r.body?.ok!==true||typeof r.body?.reused!=="boolean"){
+   result("HTTP "+r.status+" / 作成結果を確認できません。再実行せず管理者に確認してください。","fail");return;
+  }
+  checkout=verifiedUrl(r.body.url);
+  if(!checkout){result("HTTP 200 / テスト用URLを確認できません。再実行しないでください。","fail");return}
+  result("HTTP 200 / "+(r.body.reused?"再利用":"新規作成")+" / テストURL確認済み。決済は未実行です。","pass");
+ }catch{if(g===generation)result("通信エラー。作成済みの可能性があります。再実行しないでください。","fail")}
+ finally{if(g===generation){busy=false;update()}}
+});
+$("open").addEventListener("click",()=>{
+ if(busy||!owner||!token||!checkout)return;
+ const url=verifiedUrl(checkout);if(url) location.assign(url);
+});
+window.addEventListener("pagehide",reset);
+reset();
+</script>
+</body></html>
+
